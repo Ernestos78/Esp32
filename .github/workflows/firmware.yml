@@ -13,24 +13,30 @@ jobs:
         id: locate
         shell: bash
         run: |
+          set -euo pipefail
+          IDF_DIR=""
           if [ -f CMakeLists.txt ] && [ -f main/idf_component.yml ]; then
             IDF_DIR="."
           elif [ -f deskbot/firmware/idf/CMakeLists.txt ]; then
             IDF_DIR="deskbot/firmware/idf"
           else
-            FOUND=$(find . -maxdepth 5 -path '*/main/idf_component.yml' -printf '%h\n' | head -n 1 || true)
+            FOUND=$(find . -maxdepth 8 -path '*/main/idf_component.yml' -printf '%h\n' | head -n 1 || true)
             if [ -n "$FOUND" ]; then
               IDF_DIR=$(dirname "$FOUND")
               IDF_DIR="${IDF_DIR#./}"
             fi
           fi
-          if [ -z "${IDF_DIR:-}" ] || [ ! -f "${IDF_DIR}/CMakeLists.txt" ]; then
+          if [ -z "$IDF_DIR" ] || [ ! -f "$IDF_DIR/CMakeLists.txt" ]; then
             echo "::error::CMakeLists.txt nu a fost gasit in repo! Fisiere gasite:"
-            find . -maxdepth 4 -not -path './.git/*' | sort | head -n 80
+            find . -maxdepth 6 -not -path './.git/*' | sort | head -n 80
             exit 1
           fi
-          echo "Proiect ESP-IDF gasit in: ${IDF_DIR}"
-          echo "dir=${IDF_DIR}" >> "$GITHUB_OUTPUT"
+          echo "Proiect ESP-IDF gasit in: $IDF_DIR"
+          # Copiem intr-o cale fara spatii/paranteze (ex. daca repo-ul are folderul 'deskbot-esp32s3-idf-patch (1)')
+          BUILD_DIR="/tmp/deskbot-idf"
+          rm -rf "$BUILD_DIR"
+          cp -a "$IDF_DIR" "$BUILD_DIR"
+          echo "dir=$BUILD_DIR" >> "$GITHUB_OUTPUT"
 
       - name: Build Deskbot ESP-IDF (ESP32-S3 N16R8 + Hi ESP)
         shell: bash
