@@ -1,0 +1,104 @@
+name: firmware
+on: [push, pull_request, workflow_dispatch]
+
+jobs:
+  build-idf:
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:v5.4.3
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Locate ESP-IDF project directory
+        id: locate
+        shell: bash
+        run: |
+          set -euo pipefail
+          IDF_DIR=""
+          if [ -f CMakeLists.txt ] && [ -f main/idf_component.yml ]; then
+            IDF_DIR="."
+          elif [ -f deskbot/firmware/idf/CMakeLists.txt ]; then
+            IDF_DIR="deskbot/firmware/idf"
+          else
+            FOUND=$(find . -maxdepth 8 -path '*/main/idf_component.yml' -printf '%h\n' | head -n 1 || true)
+            if [ -n "$FOUND" ]; then
+              IDF_DIR=$(dirname "$FOUND")
+              IDF_DIR="${IDF_DIR#./}"
+            fi
+          fi
+          if [ -z "$IDF_DIR" ] || [ ! -f "$IDF_DIR/CMakeLists.txt" ]; then
+            echo "::error::CMakeLists.txt nu a fost gasit in repo! Fisiere gasite:"
+            find . -maxdepth 6 -not -path './.git/*' | sort | head -n 80
+            exit 1
+          fi
+          echo "Proiect ESP-IDF gasit in: $IDF_DIR"
+          # Copiem intr-o cale fara spatii/paranteze (ex. daca repo-ul are folderul 'deskbot-esp32s3-idf-patch (1)')
+          BUILD_DIR="/tmp/deskbot-idf"
+          rm -rf "$BUILD_DIR"
+          cp -a "$IDF_DIR" "$BUILD_DIR"
+          echo "dir=$BUILD_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Build Deskbot ESP-IDF (ESP32-S3 N16R8 + Hi ESP)
+        shell: bash
+        run: |
+          set -euo pipefail
+          . "$IDF_PATH/export.sh"
+          cd "${{ steps.locate.outputs.dir }}"
+          idf.py set-target esp32s3
+          idf.py build
+          mkdir -p "$GITHUB_WORKSPACE/dist-bin"
+          cd build
+          esptool.py --chip esp32s3 merge_bin -o "$GITHUB_WORKSPACE/dist-bin/deskbot-merged.bin" @flash_args
+          cp deskbot.bin bootloader/bootloader.bin partition_table/partition-table.bin flash_args "$GITHUB_WORKSPACE/dist-bin/"
+          if [ -f srmodels/srmodels.bin ]; then cp srmodels/srmodels.bin "$GITHUB_WORKSPACE/dist-bin/"; fi
+          ls -lh "$GITHUB_WORKSPACE/dist-bin"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deskbot-esp32s3-idf
+          path: dist-bin/
+
+  build-arduino-backup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check Arduino backup sketches
+        id: check
+        shell: bash
+        run: |
+          if [ -d deskbot/firmware/deskbot ] || [ -d deskbot/firmware/hwtest ]; then
+            echo "has=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has=false" >> "$GITHUB_OUTPUT"
+            echo "Nu exista sketch-uri Arduino vechi — sar peste acest job."
+          fi
+
+      - uses: arduino/setup-arduino-cli@v2
+        if: steps.check.outputs.has == 'true'
+
+      - name: Install core + libraries
+        if: steps.check.outputs.has == 'true'
+        run: |
+          arduino-cli config init
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32
+          arduino-cli lib install "U8g2" "ArduinoJson"
+
+      - name: Compile deskbot + hwtest (Arduino backup)
+        if: steps.check.outputs.has == 'true'
+        run: |
+          FQBN="esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=default_16MB,CDCOnBoot=default"
+          mkdir -p out
+          for s in deskbot hwtest; do
+            if [ -d "deskbot/firmware/$s" ]; then
+              arduino-cli compile --fqbn "$FQBN" --warnings default --output-dir "out/$s" "deskbot/firmware/$s"
+            fi
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: steps.check.outputs.has == 'true'
+        with:
+          name: arduino-backup-bin
+          path: out/
